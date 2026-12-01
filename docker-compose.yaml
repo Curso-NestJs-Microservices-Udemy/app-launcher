@@ -5,7 +5,9 @@
 #   orders-db      -> PostgreSQL del microservicio de ordenes
 #   orders-ms      -> microservicio de ordenes (NATS)
 #   products-ms    -> microservicio de productos (NATS) + SQLite
+#   auth-ms        -> microservicio de autenticacion (NATS, sin HTTP)
 #   client-gateway -> API HTTP que consume los microservicios por NATS
+#   payments-ms    -> API HTTP (Stripe) + cliente NATS
 #
 # Uso:  docker compose up -d --build
 # ==============================================================================
@@ -67,122 +69,156 @@ services:
   # ---------------------------------------------------------------------------
   # PostgreSQL: base de datos del microservicio de ordenes.
   # ---------------------------------------------------------------------------
-  orders-db:
-    image: postgres:16.2
+  # orders-db:
+  #   image: postgres:16.2
 
-    container_name: orders_database
+  #   container_name: orders_database
 
-    restart: unless-stopped
+  #   restart: unless-stopped
 
-    # Variables que consume la imagen oficial de postgres para inicializar el
-    # cluster. OJO: solo se aplican cuando el volumen esta VACIO (primera
-    # creacion). Si cambias la password despues, no tiene efecto: hay que
-    # borrar el volumen (`docker compose down -v`).
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: "123456"
-      POSTGRES_DB: ordersdb
+  #   # Variables que consume la imagen oficial de postgres para inicializar el
+  #   # cluster. OJO: solo se aplican cuando el volumen esta VACIO (primera
+  #   # creacion). Si cambias la password despues, no tiene efecto: hay que
+  #   # borrar el volumen (`docker compose down -v`).
+  #   environment:
+  #     POSTGRES_USER: postgres
+  #     POSTGRES_PASSWORD: "123456"
+  #     POSTGRES_DB: ordersdb
 
-    # Volumen nombrado para el DATADIR de postgres. Se prefiere un named volume
-    # (y no un bind mount tipo ./orders-ms/postgres) porque el directorio del
-    # host queda con permisos del usuario root y el usuario "postgres" del
-    # container no puede escribir ahi (Permission denied).
-    volumes: ["orders-db-data:/var/lib/postgresql/data"]
+  #   # Volumen nombrado para el DATADIR de postgres. Se prefiere un named volume
+  #   # (y no un bind mount tipo ./orders-ms/postgres) porque el directorio del
+  #   # host queda con permisos del usuario root y el usuario "postgres" del
+  #   # container no puede escribir ahi (Permission denied).
+  #   volumes: ["orders-db-data:/var/lib/postgresql/data"]
 
-    # Publica el 5432 para que puedas conectarte desde el host (pgAdmin, DBeaver,
-    # psql). Si no lo necesitas, podes quitarlo y evitar conflictos de puerto.
-    ports: ["5432:5432"]
+  #   # Publica el 5432 para que puedas conectarte desde el host (pgAdmin, DBeaver,
+  #   # psql). Si no lo necesitas, podes quitarlo y evitar conflictos de puerto.
+  #   ports: ["5432:5432"]
 
-    healthcheck:
-      # pg_isready viene en la imagen de postgres. -U/-D apuntan al usuario y a la
-      # base de datos. Devuelve 0 cuando el server acepta conexiones.
-      test: ["CMD-SHELL", "pg_isready -U postgres -d ordersdb"]
-      interval: 10s
-      timeout: 5s
-      # Mas retries que en NATS: en el primer arranque postgres tarda en
-      # inicializar el cluster (crea la base, corre los scripts de init).
-      retries: 10
-      # Durante este periodo los fallos NO cuentan para el calculo de retries.
-      start_period: 10s
+  #   healthcheck:
+  #     # pg_isready viene en la imagen de postgres. -U/-D apuntan al usuario y a la
+  #     # base de datos. Devuelve 0 cuando el server acepta conexiones.
+  #     test: ["CMD-SHELL", "pg_isready -U postgres -d ordersdb"]
+  #     interval: 10s
+  #     timeout: 5s
+  #     # Mas retries que en NATS: en el primer arranque postgres tarda en
+  #     # inicializar el cluster (crea la base, corre los scripts de init).
+  #     retries: 10
+  #     # Durante este periodo los fallos NO cuentan para el calculo de retries.
+  #     start_period: 10s
 
   # ---------------------------------------------------------------------------
   # Microservicio de ordenes (NATS). No expone HTTP: por eso no tiene `ports`.
   # ---------------------------------------------------------------------------
-  orders-ms:
-    # Construye la imagen desde el Dockerfile de ./orders-ms.
-    # `context` = carpeta que se le pasa al build (ahi vive el .dockerignore).
-    # `target` = etapa del Dockerfile multi-stage que se construye. Sin esto
-    # compose construiria la ultima etapa (production), que no tiene hot-reload.
-    build: { context: ./orders-ms, target: development }
+  # orders-ms:
+  #   # Construye la imagen desde el Dockerfile de ./orders-ms.
+  #   # `context` = carpeta que se le pasa al build (ahi vive el .dockerignore).
+  #   # `target` = etapa del Dockerfile multi-stage que se construye. Sin esto
+  #   # compose construiria la ultima etapa (production), que no tiene hot-reload.
+  #   build: { context: ./orders-ms, target: development }
 
-    container_name: orders-ms
+  #   container_name: orders-ms
 
-    restart: unless-stopped
+  #   restart: unless-stopped
 
-    # Variables de entorno del container. Tienen prioridad sobre el archivo
-    # .env del proyecto (dotenv NO pisa variables ya definidas en el entorno).
-    # Por eso aca van las direcciones con nombres de servicio en lugar de
-    # "localhost": dentro de un container, localhost es el propio container.
-    environment:
-      # Puerto que usa la app para el log (joi lo valida al arrancar: si falta
-      # o no es numerico, la app tira error).
-      PORT: "3002"
-      # Broker de mensajes. orders-ms hace split(',') y lo maneja como array.
-      NATS_SERVERS: "nats://nats:4222"
-      # String de conexion a Prisma. "orders-db" es el nombre del servicio de
-      # postgres (DNS interno de Compose); ?schema=public es el schema default.
-      DATABASE_URL: "postgresql://postgres:123456@orders-db:5432/ordersdb?schema=public"
+  #   # Variables de entorno del container. Tienen prioridad sobre el archivo
+  #   # .env del proyecto (dotenv NO pisa variables ya definidas en el entorno).
+  #   # Por eso aca van las direcciones con nombres de servicio en lugar de
+  #   # "localhost": dentro de un container, localhost es el propio container.
+  #   environment:
+  #     # Puerto que usa la app para el log (joi lo valida al arrancar: si falta
+  #     # o no es numerico, la app tira error).
+  #     PORT: "3002"
+  #     # Broker de mensajes. orders-ms hace split(',') y lo maneja como array.
+  #     NATS_SERVERS: "nats://nats:4222"
+  #     # String de conexion a Prisma. "orders-db" es el nombre del servicio de
+  #     # postgres (DNS interno de Compose); ?schema=public es el schema default.
+  #     DATABASE_URL: "postgresql://postgres:123456@orders-db:5432/ordersdb?schema=public"
 
-    # Monta SOLO el codigo fuente desde el host para tener hot-reload
-    # (`nest start --watch` recompila al vuelo). node_modules NO se monta:
-    # pnpm usa symlinks que quedarian rotos apuntando al node_modules del host.
-    volumes: ["./orders-ms/src:/usr/src/app/src"]
+  #   # Monta SOLO el codigo fuente desde el host para tener hot-reload
+  #   # (`nest start --watch` recompila al vuelo). node_modules NO se monta:
+  #   # pnpm usa symlinks que quedarian rotos apuntando al node_modules del host.
+  #   volumes: ["./orders-ms/src:/usr/src/app/src"]
 
-    # Espera a que los servicios de los que depende estan listos.
-    # `service_healthy` -> espera a que su healthcheck de OK.
-    depends_on:
-      nats:
-        condition: service_healthy
-      orders-db:
-        condition: service_healthy
+  #   # Espera a que los servicios de los que depende estan listos.
+  #   # `service_healthy` -> espera a que su healthcheck de OK.
+  #   depends_on:
+  #     nats:
+  #       condition: service_healthy
+  #     orders-db:
+  #       condition: service_healthy
 
-    # El comando de arranque NO esta aca: sale del CMD del Dockerfile, que es
-    #   sh -c "pnpm exec prisma migrate deploy && pnpm run start:dev"
-    # (aplica las migraciones y despues levanta la app en modo watch).
+  #   # El comando de arranque NO esta aca: sale del CMD del Dockerfile, que es
+  #   #   sh -c "pnpm exec prisma migrate deploy && pnpm run start:dev"
+  #   # (aplica las migraciones y despues levanta la app en modo watch).
 
   # ---------------------------------------------------------------------------
   # Microservicio de productos (NATS). Persistencia en SQLite.
   # ---------------------------------------------------------------------------
-  products-ms:
-    # Etapa `development` del Dockerfile multi-stage (con hot-reload).
-    build: { context: ./products-ms, target: development }
+  # products-ms:
+  #   # Etapa `development` del Dockerfile multi-stage (con hot-reload).
+  #   build: { context: ./products-ms, target: development }
 
-    container_name: products-ms
+  #   container_name: products-ms
+
+  #   restart: unless-stopped
+
+  #   environment:
+  #     PORT: "3001"
+  #     NATS_SERVERS: "nats://nats:4222"
+  #     # URL de SQLite con ruta ABSOLUTA dentro del container (el archivo vive en
+  #     # el volumen /data). Con "file:./dev.db" la ruta seria relativa al
+  #     # directorio de trabajo y no persistiria entre recreaciones.
+  #     DATABASE_URL: "file:/data/dev.db"
+
+  #   volumes:
+  #     # Hot-reload del codigo (mismo criterio que orders-ms).
+  #     - "./products-ms/src:/usr/src/app/src"
+  #     # Volumen nombrado con el archivo SQLite (/data/dev.db).
+  #     - "products-data:/data"
+
+  #   depends_on:
+  #     nats:
+  #       condition: service_healthy
+
+  #   # Sin `ports`: este microservicio no expone ningun puerto (solo NATS).
+  #   # CMD desde el Dockerfile:
+  #   #   prisma migrate deploy + seed de data/products.sql (idempotente con
+  #   #   INSERT OR IGNORE) + pnpm run start:dev
+
+  # ---------------------------------------------------------------------------
+  # Microservicio de autenticacion (NATS). Sin HTTP: igual que orders-ms y
+  # products-ms, se comunica solo por el broker, asi que NO tiene `ports`.
+  # ---------------------------------------------------------------------------
+  auth-ms:
+    # Etapa `development` del Dockerfile multi-stage (con hot-reload).
+    build: { context: ./auth-ms, target: development }
+
+    container_name: auth-ms
 
     restart: unless-stopped
 
     environment:
-      PORT: "3001"
+      # Puerto que la app solo usa para el log ("Auth Microservice running on
+      # port: 3004"). Joi lo valida al arrancar: si falta o no es numerico, la
+      # app tira error. No se publica: no hay HTTP que escuchar.
+      PORT: "3004"
+      # Broker de mensajes. envs.ts hace split(',') y lo consume como array;
+      # con un unico server el split devuelve un array de un elemento.
       NATS_SERVERS: "nats://nats:4222"
-      # URL de SQLite con ruta ABSOLUTA dentro del container (el archivo vive en
-      # el volumen /data). Con "file:./dev.db" la ruta seria relativa al
-      # directorio de trabajo y no persistiria entre recreaciones.
-      DATABASE_URL: "file:/data/dev.db"
 
-    volumes:
-      # Hot-reload del codigo (mismo criterio que orders-ms).
-      - "./products-ms/src:/usr/src/app/src"
-      # Volumen nombrado con el archivo SQLite (/data/dev.db).
-      - "products-data:/data"
+    # Monta SOLO el codigo fuente desde el host para tener hot-reload
+    # (`nest start --watch` recompila al vuelo). node_modules NO se monta:
+    # pnpm usa symlinks que quedarian rotos apuntando al node_modules del host.
+    volumes: ["./auth-ms/src:/usr/src/app/src"]
 
     depends_on:
       nats:
         condition: service_healthy
 
-    # Sin `ports`: este microservicio no expone ningun puerto (solo NATS).
-    # CMD desde el Dockerfile:
-    #   prisma migrate deploy + seed de data/products.sql (idempotente con
-    #   INSERT OR IGNORE) + pnpm run start:dev
+    # CMD desde el Dockerfile: pnpm run start:dev (no hay DB, no hay migraciones).
+    # Expone por NATS los patterns:
+    #   auth.register.user / auth.login.user / auth.verify.user
 
   # ---------------------------------------------------------------------------
   # Gateway HTTP: el unico punto de entrada desde afuera (puerto 3000).
@@ -208,13 +244,15 @@ services:
     depends_on:
       nats:
         condition: service_healthy
-      # orders-ms y products-ms no tienen healthcheck posible (no exponen HTTP),
-      # asi que solo se espera a que el container este iniciado
+      # orders-ms, products-ms y auth-ms no tienen healthcheck posible (no
+      # exponen HTTP), asi que solo se espera a que el container este iniciado
       # (`service_started`). Si un microservicio falla despues, el gateway
       # queda arriba y devuelve 500 en las rutas que lo requieren.
-      orders-ms:
-        condition: service_started
-      products-ms:
+      # orders-ms:
+      #   condition: service_started
+      # products-ms:
+      #   condition: service_started
+      auth-ms:
         condition: service_started
 
     # CMD desde el Dockerfile: pnpm run start:dev
@@ -223,47 +261,47 @@ services:
   # Microservicio de pagos: API HTTP (:3003) + Stripe, y ademas se conecta a
   # NATS como microservicio (app.connectMicroservice en src/main.ts). No usa DB.
   # ---------------------------------------------------------------------------
-  payments-ms:
-    # Etapa `development` del Dockerfile multi-stage (con hot-reload).
-    build: { context: ./payments-ms, target: development }
+  # payments-ms:
+  #   # Etapa `development` del Dockerfile multi-stage (con hot-reload).
+  #   build: { context: ./payments-ms, target: development }
 
-    container_name: payments-ms
+  #   container_name: payments-ms
 
-    restart: unless-stopped
+  #   restart: unless-stopped
 
-    # Expone la API HTTP (puerto 3003). Las URLs de success/cancel de Stripe
-    # apuntan a http://localhost:3003/payments/..., asi que el puerto tiene que
-    # estar publicado en el host para que el navegador pueda volver del checkout.
-    ports: ["3003:3003"]
+  #   # Expone la API HTTP (puerto 3003). Las URLs de success/cancel de Stripe
+  #   # apuntan a http://localhost:3003/payments/..., asi que el puerto tiene que
+  #   # estar publicado en el host para que el navegador pueda volver del checkout.
+  #   ports: ["3003:3003"]
 
-    # Las variables salen del .env de la RAIZ (gitignored): Compose las interpola
-    # con ${...} al leer este archivo y se las pasa al container. Asi las claves
-    # de Stripe no se commitean ni se hornean en la imagen.
-    # Las 5 de Stripe son Joi-required en src/config/envs.ts: si falta alguna,
-    # Compose avisa "variable is not set" y la app tira "Config validation error".
-    environment:
-      PORT: "${PORT}"
-      STRIPE_SECRET: "${STRIPE_SECRET}"
-      STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET}"
-      STRIPE_SUCCESS_URL: "${STRIPE_SUCCESS_URL}"
-      STRIPE_CANCEL_URL: "${STRIPE_CANCEL_URL}"
-      # Literal, NO interpolado: dentro del container el broker se llama "nats"
-      # (nombre de servicio). El .env conserva "localhost" porque ese valor es
-      # para el flujo en host (pnpm start:dev).
-      NATS_SERVERS: "nats://nats:4222"
+  #   # Las variables salen del .env de la RAIZ (gitignored): Compose las interpola
+  #   # con ${...} al leer este archivo y se las pasa al container. Asi las claves
+  #   # de Stripe no se commitean ni se hornean en la imagen.
+  #   # Las 5 de Stripe son Joi-required en src/config/envs.ts: si falta alguna,
+  #   # Compose avisa "variable is not set" y la app tira "Config validation error".
+  #   environment:
+  #     PORT: "${PORT}"
+  #     STRIPE_SECRET: "${STRIPE_SECRET}"
+  #     STRIPE_WEBHOOK_SECRET: "${STRIPE_WEBHOOK_SECRET}"
+  #     STRIPE_SUCCESS_URL: "${STRIPE_SUCCESS_URL}"
+  #     STRIPE_CANCEL_URL: "${STRIPE_CANCEL_URL}"
+  #     # Literal, NO interpolado: dentro del container el broker se llama "nats"
+  #     # (nombre de servicio). El .env conserva "localhost" porque ese valor es
+  #     # para el flujo en host (pnpm start:dev).
+  #     NATS_SERVERS: "nats://nats:4222"
 
-    # La conexion a NATS se abre en el bootstrap: si el broker no esta listo,
-    # el proceso muere (y con el la API HTTP de Stripe).
-    depends_on:
-      nats:
-        condition: service_healthy
+  #   # La conexion a NATS se abre en el bootstrap: si el broker no esta listo,
+  #   # el proceso muere (y con el la API HTTP de Stripe).
+  #   depends_on:
+  #     nats:
+  #       condition: service_healthy
 
-    # Hot-reload del codigo (mismo criterio que orders-ms y products-ms):
-    # solo se monta ./src, node_modules NO se monta porque los symlinks de pnpm
-    # quedarian rotos apuntando al node_modules del host.
-    volumes: ["./payments-ms/src:/usr/src/app/src"]
+  #   # Hot-reload del codigo (mismo criterio que orders-ms y products-ms):
+  #   # solo se monta ./src, node_modules NO se monta porque los symlinks de pnpm
+  #   # quedarian rotos apuntando al node_modules del host.
+  #   volumes: ["./payments-ms/src:/usr/src/app/src"]
 
-    # CMD desde el Dockerfile: pnpm run start:dev
+  #   # CMD desde el Dockerfile: pnpm run start:dev
 
 # ------------------------------------------------------------------------------
 # Volumenes nombrados. Compose los crea automaticamente (managed volumes) la
@@ -274,6 +312,6 @@ volumes:
   # Store de JetStream de NATS.
   nats-data:
   # Datadir de PostgreSQL (datos de orders-db).
-  orders-db-data:
+  # orders-db-data:
   # Archivo SQLite de products-ms.
-  products-data:
+  # products-data:

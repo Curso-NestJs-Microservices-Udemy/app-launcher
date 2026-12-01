@@ -32,15 +32,16 @@ Si se hace al revés, se perderán las referencias de los sub-módulos en el rep
 
 # NestJS Microservicios — stack completo en Docker
 
-Levantamiento de los cuatro servicios del proyecto (`client-gateway`, `orders-ms`,
-`products-ms` y `payments-ms`) junto con su infraestructura (PostgreSQL y NATS)
-con un único comando de Docker Compose.
+Levantamiento de los cinco servicios del proyecto (`client-gateway`, `orders-ms`,
+`products-ms`, `auth-ms` y `payments-ms`) junto con su infraestructura
+(PostgreSQL y NATS) con un único comando de Docker Compose.
 
 Cada sub-proyecto tiene su propio README con el flujo de desarrollo en el host:
 
 - [`client-gateway/README.md`](./client-gateway/README.md)
 - [`orders-ms/README.md`](./orders-ms/README.md)
 - [`products-ms/README.md`](./products-ms/README.md)
+- [`auth-ms/README.md`](./auth-ms/README.md)
 - [`payments-ms/README.md`](./payments-ms/README.md)
 
 ## Arquitectura
@@ -50,7 +51,7 @@ Cada sub-proyecto tiene su propio README con el flujo de desarrollo en el host:
    HTTP  :3000  ─────────▶ │  client-gateway  │  (NestJS HTTP → NATS)
    /api/products          └────────┬─────────┘
    /api/orders                      │
-                                    │ NATS  nats://nats:4222
+   /api/auth                        │ NATS  nats://nats:4222
                     ┌───────────────┴───────────────┐
                     ▼                               ▼
          ┌────────────────────┐          ┌────────────────────┐
@@ -65,6 +66,15 @@ Cada sub-proyecto tiene su propio README con el flujo de desarrollo en el host:
          │  postgres:16.2     │          │  (named volume)    │
          └────────────────────┘          └────────────────────┘
 
+                    │ NATS  nats://nats:4222
+                    ▼
+         ┌────────────────────┐
+         │      auth-ms       │  (microservicio sin HTTP: valida y
+         │  auth.register.*   │   gestiona usuarios por NATS)
+         │  auth.login.*      │
+         │  auth.verify.*     │
+         └────────────────────┘
+
    HTTP  :3003  ─────────▶ ┌────────────────────┐ ─── HTTPS ───▶ Stripe (externo)
    /payments               │    payments-ms     │
                            │  (HTTP + Stripe +  │ ─── NATS ────▶ nats://nats:4222
@@ -77,12 +87,18 @@ HTTP, habla con Stripe y además se conecta al broker NATS como microservicio
 (hoy sin `@MessagePattern`). Su conexión a NATS se abre en el arranque, así que si
 el broker no está disponible el proceso muere y se cae también la API HTTP.
 
+`auth-ms` es un microservicio **puro NATS** (sin HTTP y sin base de datos): no
+publica puertos, escucha los patterns `auth.register.user`, `auth.login.user` y
+`auth.verify.user`, y el `client-gateway` los expone en `/api/auth/*`. `PORT`
+solo lo valida Joi y se usa en el log de arranque.
+
 | Servicio         | Imagen / build             | Puertos publicados                      | Volumen de datos                                     |
 |------------------|----------------------------|-----------------------------------------|------------------------------------------------------|
 | `nats`           | `nats:2.10-alpine`         | `4222` (NATS), `8222` (monitoring)      | `nats-data` (`/data`)                                |
 | `orders-db`      | `postgres:16.2`            | `5432`                                  | `orders-db-data` (`/var/lib/postgresql/data`)        |
 | `orders-ms`      | build `./orders-ms`        | — (no expone HTTP)                      | —                                                    |
 | `products-ms`    | build `./products-ms`      | — (no expone HTTP)                      | `products-data` (`/data`)                            |
+| `auth-ms`        | build `./auth-ms`          | — (no expone HTTP)                      | —                                                    |
 | `client-gateway` | build `./client-gateway`   | `3000`                                  | —                                                    |
 | `payments-ms`    | build `./payments-ms`      | `3003`                                  | —                                                    |
 
@@ -110,6 +126,7 @@ docker compose up -d --build
 ```
 docker compose logs -f products-ms
 docker compose logs -f orders-ms
+docker compose logs -f auth-ms
 docker compose logs -f client-gateway
 docker compose logs -f payments-ms
 ```
@@ -120,6 +137,7 @@ Después:
 ```bash
 curl http://localhost:3000/api/products
 curl http://localhost:3000/api/orders
+curl -X POST http://localhost:3000/api/auth/register
 curl http://localhost:3003/payments/cancel
 ```
 
@@ -209,7 +227,8 @@ las dos imágenes:
 | `production` | `pnpm install --prod` + `dist` | runtime sin tsc, sin watch y sin devDependencies |
 
 `payments-ms` no tiene la etapa `base-prisma` (ni `prisma generate`): no usa
-Prisma, solo Stripe. `client-gateway` tampoco.
+Prisma, solo Stripe. `client-gateway` y `auth-ms` tampoco: auth-ms es un
+microservicio NATS puro, sin base de datos.
 
 Se construye por target:
 
@@ -232,14 +251,16 @@ docker compose -f docker-compose.prod.yaml build  # target: production
 | `orders-ms` (dev) | 1.52 GB | **1.12 GB** |
 | `products-ms` (dev) | 1.57 GB | **1.17 GB** |
 | `payments-ms` (dev) | — | **699 MB** |
+| `auth-ms` (dev) | — | **674 MB** |
 | `client-gateway` (prod) | — | **449 MB** |
 | `orders-ms` (prod) | — | **944 MB** |
 | `products-ms` (prod) | — | **938 MB** |
 | `payments-ms` (prod) | — | **475 MB** |
+| `auth-ms` (prod) | — | **449 MB** |
 
 | Stack | RAM de los servicios |
 |---|---|
-| desarrollo (con `tsc` en watch) | ~1.6 GB (4 servicios) |
+| desarrollo (con `tsc` en watch) | ~1.8 GB (5 servicios) |
 | producción (sin watch) | **~250 MB** |
 
 De dónde sale el ahorro: el **metadata cache del registry** que pnpm guarda
@@ -307,6 +328,8 @@ compose (`nats://nats:4222`) porque el `.env` conserva `localhost`.
 | `products-ms`    | `PORT`         | `3001`                                                                     | `3001`                             |
 | `products-ms`    | `NATS_SERVERS` | `nats://nats:4222`                                                         | `nats://localhost:4222,nats://localhost:4223` |
 | `products-ms`    | `DATABASE_URL` | `file:/data/dev.db`                                                        | `file:./dev.db`                    |
+| `auth-ms`        | `PORT`         | `3004`                                                                     | `3004`                             |
+| `auth-ms`        | `NATS_SERVERS` | `nats://nats:4222`                                                         | `nats://localhost:4222,nats://localhost:4223` |
 | `payments-ms`    | `PORT`         | `${PORT}` desde el `.env` raíz                                            | `3003`                             |
 | `payments-ms`    | `NATS_SERVERS` | `nats://nats:4222` (literal en el compose)                                | `nats://localhost:4222,nats://localhost:4223` |
 | `payments-ms`    | `STRIPE_*`     | `${STRIPE_*}` desde el `.env` raíz (4 variables, todas Joi-required)      | las mismas del `.env` raíz         |
@@ -322,7 +345,7 @@ volumes:
   - ./orders-ms/src:/usr/src/app/src
 ```
 
-Los cuatro servicios corren con `nest start --watch`, así que los cambios en
+Los cinco servicios corren con `nest start --watch`, así que los cambios en
 `src/` se recompilan y recargan solos.
 
 Dos advertencias:
@@ -337,7 +360,7 @@ Dos advertencias:
 ## pnpm dentro de Docker
 
 La imagen oficial `node:24-bookworm-slim` **no incluye pnpm** (sí npm). En vez
-de instalarlo con `npm i -g pnpm` (que suma ~59 MB), los cuatro `Dockerfile` usan
+de instalarlo con `npm i -g pnpm` (que suma ~59 MB), los cinco `Dockerfile` usan
 **corepack**, que ya viene incluido en la distribución de Node 24:
 
 ```dockerfile
@@ -396,7 +419,7 @@ que no trae:
 
 | Paquete  | Para qué                                                                                  | Dónde                      |
 |----------|-------------------------------------------------------------------------------------------|----------------------------|
-| `procps` | aporta `ps`, que el Nest CLI usa (`tree-kill`) para enumerar y matar el proceso de la app cuando recompila | etapas `deps` de los 3 Dockerfiles (en `production` no hace falta: no hay watch) |
+| `procps` | aporta `ps`, que el Nest CLI usa (`tree-kill`) para enumerar y matar el proceso de la app cuando recompila | etapas `deps` de los 5 Dockerfiles (en `production` no hace falta: no hay watch) |
 | `openssl`| Prisma (CLI, engines y cliente) no detecta la versión de libssl sin él y avisa `failed to detect the libssl/openssl version to use` | etapa `base-prisma` de `orders-ms` y `products-ms` |
 
 Sin `procps`, el proceso viejo de la app queda vivo con el puerto 3000 tomado
@@ -463,13 +486,22 @@ command: ["-js", "-sd", "/data", "-m", "8222"]
 - `payments-ms` también se conecta al broker (como cliente, `Transport.NATS`) y
   recibe `nats://nats:4222` literal desde el compose. Si el broker no está
   disponible al arrancar, el proceso muere y se cae también su API HTTP.
+- `auth-ms` nace como microservicio NATS puro (`NestFactory.createMicroservice`
+  + `app.listen()`, sin HTTP ni base de datos). Escucha los patterns
+  `auth.register.user`, `auth.login.user` y `auth.verify.user`
+  (strings planos, mismo estilo que orders-ms), que el `client-gateway` consume
+  con `client.send(...)` en `/api/auth/register`, `/api/auth/login` y
+  `/api/auth/verify`. Como no hay puerto HTTP que sondear, su salud se
+  verifica por logs (`Auth Microservice running on port: 3004`) o probando las
+  rutas del gateway.
 
 ## Troubleshooting
 
-**El gateway responde 500 al pedir `/api/products` o `/api/orders`**
-Revisá que `products-ms` y `orders-ms` estén levantados y sin errores:
-`docker compose logs -f products-ms orders-ms`. El gateway se levanta apenas
-NATS está *healthy*, no cuando los microservicios ya están escuchando.
+**El gateway responde 500 al pedir `/api/products`, `/api/orders` o `/api/auth/*`**
+Revisá que `products-ms`, `orders-ms` y `auth-ms` estén levantados y sin
+errores: `docker compose logs -f products-ms orders-ms auth-ms`. El gateway se
+levanta apenas NATS está *healthy*, no cuando los microservicios ya están
+escuchando.
 
 **`pnpm: command not found` durante el build**
 El `Dockerfile` debe tener `RUN corepack enable pnpm` (y el `package.json` el
@@ -502,6 +534,14 @@ El `nest start --watch` sobrevive aunque el proceso de la app muera (por ejemplo
 por un `Config validation error` o porque NATS no estaba disponible). `ps` sigue
 diciendo "Up" pero `curl` da HTTP 000. Mirá `docker compose logs payments-ms`
 antes de asumir que está sano.
+
+**`auth-ms` figura "Up" pero `/api/auth/*` devuelve 500 (o no responde)**
+Mismo gotcha del modo watch, pero como `auth-ms` no expone HTTP no hay `curl`
+directo contra él: su "salud" se ve en `docker compose logs auth-ms` (tiene que
+decir `Auth Microservice running on port: 3004`) o en la respuesta de las rutas
+`/api/auth/*` del gateway. Si el log termina con un `Config validation error` o
+un `NatsError: CONNECTION_REFUSED`, la app murió y el watch quedó huérfano:
+mirá que `NATS_SERVERS` sea `nats://nats:4222` y que `PORT` sea numérico.
 
 **El puerto 3000/5432/4222 está ocupado**
 `docker compose ps` y `ss -ltnp | grep -E '3000|5432|4222'`. El
