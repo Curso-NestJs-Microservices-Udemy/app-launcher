@@ -10,3 +10,6 @@
 [submodule "payments-ms"]
 	path = payments-ms
 	url = https://github.com/Curso-NestJs-Microservices-Udemy/payment-microserive.git
+[submodule "auth-ms"]
+	path = auth-ms
+	url = https://github.com/Curso-NestJs-Microservices-Udemy/auth-ms.git
