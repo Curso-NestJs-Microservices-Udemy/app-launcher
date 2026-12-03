@@ -9,10 +9,10 @@ Repo launcher de un curso de microservicios NestJS: cinco apps en submodules git
 | `client-gateway/` | API HTTP pública (`:3000`, prefijo `/api`) que habla por NATS |
 | `orders-ms/` | Microservicio NATS sin HTTP + Prisma/PostgreSQL; también llama a products-ms por NATS |
 | `products-ms/` | Microservicio NATS sin HTTP + Prisma/SQLite |
-| `auth-ms/` | Microservicio NATS sin HTTP, sin DB y sin Prisma; hoy devuelve stubs |
+| `auth-ms/` | Microservicio NATS sin HTTP + Prisma/PostgreSQL (`auth-db`); los handlers todavía son stubs |
 | `payments-ms/` | API HTTP (`:3003`) + Stripe + cliente NATS (`Transport.NATS`); sin base de datos |
 | `docker-compose.yaml` / `docker-compose.prod.yaml` | Stacks de desarrollo y producción |
-| `scripts/migrate.sh` | Migraciones Prisma y seed de productos |
+| `scripts/migrate.sh` | Migraciones Prisma (orders-ms, products-ms, auth-ms) y seed de productos |
 
 - Cada app es un repo git propio. Cuando corresponda commitear, primero se commitea y pushea el submodule y después la raíz; al revés se pierden o pisan las referencias.
 - El `README.md` raíz es el manual de operación detallado (Docker, Prisma, NATS, `.env` y troubleshooting).
@@ -25,7 +25,7 @@ Todo el desarrollo corre en Docker; el host no tiene `node_modules` instalados.
 - `docker compose up -d --build` — stack de desarrollo, target `development` y hot-reload.
 - `docker compose up -d --build <servicio>` — rebuild y reinicio de un solo servicio.
 - `docker compose -f docker-compose.prod.yaml up -d --build` — stack de producción, target `production`. Comparte `container_name` y puertos con el de desarrollo: no pueden correr juntos.
-- `./scripts/migrate.sh` — migraciones de orders-ms y products-ms más el seed. Obligatorio con una base recién creada; idempotente, no hace falta en cada arranque.
+- `./scripts/migrate.sh` — migraciones de orders-ms, products-ms y auth-ms más el seed. Obligatorio con una base recién creada; idempotente, no hace falta en cada arranque. Los runs usan `--no-deps`: las bases tienen que estar ya levantadas.
 - `docker compose logs -f <servicio>` y `docker compose exec <servicio> bash`.
 - `COMPOSE_PARALLEL_LIMIT=1 docker compose build` — usar si los builds paralelos mueren con exit 137 por falta de RAM.
 - `docker compose down` conserva los datos; `docker compose down -v` borra también los volúmenes.
@@ -37,11 +37,11 @@ Todo el desarrollo corre en Docker; el host no tiene `node_modules` instalados.
 - **Cada `package.json` necesita `"packageManager": "pnpm@11.23.0+sha512..."`.** Los Dockerfiles usan `corepack enable pnpm`; sin ese campo Corepack puede resolver otra versión y `pnpm install --frozen-lockfile` falla contra el lockfile de pnpm 11.
 - **`pnpm-workspace.yaml` se copia antes de instalar.** Ahí vive `allowBuilds` (pnpm 10+); sin ese archivo pnpm bloquea postinstalls como `@parcel/watcher`, `prisma` y `better-sqlite3`.
 - **`target:` en `build:` es obligatorio.** Sin él, Compose construye la última etapa del Dockerfile (`production`) y no hay hot-reload.
-- **Las migraciones no se aplican al arrancar.** Sin `./scripts/migrate.sh`, las tablas no existen y aparece `relation "Order" does not exist`; la app no necesariamente se cae, falla el request.
+- **Las migraciones no se aplican al arrancar.** Sin `./scripts/migrate.sh`, las tablas no existen y aparece `relation "Order" does not exist`; la app no necesariamente se cae, falla el request. El `CMD` de los containers es siempre `pnpm run start:dev` (no `sh -c "prisma migrate deploy && ..."`): el watch tiene que levantar aunque falte migrar, y la imagen de producción no lleva el CLI de Prisma.
 - **Solo se monta `./<servicio>/src`.** `node_modules` no se monta porque los symlinks de pnpm quedarían rotos. Cambios en `package.json`, lockfile, `tsconfig.json` o `prisma/schema.prisma` requieren rebuild.
 - **`procps` es necesario en la etapa `deps`.** Aporta `ps`, que usa tree-kill del Nest CLI; sin él queda el proceso viejo con el puerto tomado, aparece `EADDRINUSE` y el hot-reload no recarga.
-- **`openssl` solo corresponde a `base-prisma`** de orders-ms y products-ms. client-gateway, payments-ms y auth-ms no usan Prisma.
-- **El entrypoint compilado cambia según el servicio:** orders-ms y products-ms generan `dist/src/main.js` porque compilan también el `prisma7.config.ts` de la raíz; client-gateway, payments-ms y auth-ms generan `dist/main.js`. Por eso `pnpm start:prod` (`node dist/main`) está roto en orders-ms y products-ms.
+- **`openssl` solo corresponde a `base-prisma`** de orders-ms, products-ms y auth-ms. client-gateway y payments-ms no usan Prisma.
+- **El entrypoint compilado cambia según el servicio:** orders-ms, products-ms y auth-ms generan `dist/src/main.js` porque compilan también el `prisma7.config.ts` de la raíz (tsc infiere como `rootDir` la raíz del proyecto); client-gateway y payments-ms generan `dist/main.js`. Por eso `pnpm start:prod` (`node dist/main`) está roto en orders-ms y products-ms.
 - Dentro de los containers se usan nombres de servicio (`nats`, `orders-db`), no `localhost`. Las variables de `environment:` tienen prioridad sobre los `.env`; dotenv no pisa variables ya definidas. Por eso `payments-ms` recibe `NATS_SERVERS: "nats://nats:4222"` literal en el compose, mientras el `.env` conserva `localhost` para el flujo en host.
 - `docker-compose.prod.yaml` todavía no incluye payments-ms ni auth-ms.
 

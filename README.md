@@ -66,14 +66,21 @@ Cada sub-proyecto tiene su propio README con el flujo de desarrollo en el host:
          │  postgres:16.2     │          │  (named volume)    │
          └────────────────────┘          └────────────────────┘
 
-                    │ NATS  nats://nats:4222
+                     │ NATS  nats://nats:4222
+                     ▼
+          ┌────────────────────┐
+          │      auth-ms       │  (microservicio sin HTTP: valida y
+          │  auth.register.*   │   gestiona usuarios por NATS)
+          │  auth.login.*      │
+          │  auth.verify.*     │
+          └─────────┬──────────┘
+                    │ Prisma (TCP 5432)
                     ▼
-         ┌────────────────────┐
-         │      auth-ms       │  (microservicio sin HTTP: valida y
-         │  auth.register.*   │   gestiona usuarios por NATS)
-         │  auth.login.*      │
-         │  auth.verify.*     │
-         └────────────────────┘
+          ┌────────────────────┐
+          │      auth-db       │
+          │  postgres:16.2     │
+          └────────────────────┘
+
 
    HTTP  :3003  ─────────▶ ┌────────────────────┐ ─── HTTPS ───▶ Stripe (externo)
    /payments               │    payments-ms     │
@@ -87,10 +94,12 @@ HTTP, habla con Stripe y además se conecta al broker NATS como microservicio
 (hoy sin `@MessagePattern`). Su conexión a NATS se abre en el arranque, así que si
 el broker no está disponible el proceso muere y se cae también la API HTTP.
 
-`auth-ms` es un microservicio **puro NATS** (sin HTTP y sin base de datos): no
-publica puertos, escucha los patterns `auth.register.user`, `auth.login.user` y
+`auth-ms` es un microservicio **puro NATS** (sin HTTP): no publica puertos,
+escucha los patterns `auth.register.user`, `auth.login.user` y
 `auth.verify.user`, y el `client-gateway` los expone en `/api/auth/*`. `PORT`
-solo lo valida Joi y se usa en el log de arranque.
+solo lo valida Joi y se usa en el log de arranque. Persiste los usuarios con
+Prisma 7 + PostgreSQL en el servicio `auth-db` (el modelo `User` ya existe;
+los handlers todavía son stubs).
 
 | Servicio         | Imagen / build             | Puertos publicados                      | Volumen de datos                                     |
 |------------------|----------------------------|-----------------------------------------|------------------------------------------------------|
@@ -98,6 +107,7 @@ solo lo valida Joi y se usa en el log de arranque.
 | `orders-db`      | `postgres:16.2`            | `5432`                                  | `orders-db-data` (`/var/lib/postgresql/data`)        |
 | `orders-ms`      | build `./orders-ms`        | — (no expone HTTP)                      | —                                                    |
 | `products-ms`    | build `./products-ms`      | — (no expone HTTP)                      | `products-data` (`/data`)                            |
+| `auth-db`        | `postgres:16.2`            | `5432`                                  | `auth-db-data` (`/var/lib/postgresql/data`)          |
 | `auth-ms`        | build `./auth-ms`          | — (no expone HTTP)                      | —                                                    |
 | `client-gateway` | build `./client-gateway`   | `3000`                                  | —                                                    |
 | `payments-ms`    | build `./payments-ms`      | `3003`                                  | —                                                    |
@@ -182,6 +192,17 @@ necesitan llevar el CLI encima.
 El script también aplica el **seed de productos** (`data/products.sql`, con
 `INSERT OR IGNORE` para que sea idempotente).
 
+Sobre `auth-ms`: el script ya corre su `prisma migrate deploy`, pero **todavía no
+hay migraciones creadas** (`prisma/migrations` no existe), así que ese paso no
+hace nada todavía. Cuando crees la primera migración:
+
+```bash
+cd auth-ms
+pnpm exec prisma migrate dev --name init   # en el host, con DATABASE_URL apuntando a localhost:5432
+cd ..
+./scripts/migrate.sh                        # aplica lo que falte en el stack
+```
+
 Ojo: la app **no se cae** si faltan las tablas (Prisma solo hace el `$connect`);
 el error aparece en el primer request a `/api/orders`.
 
@@ -220,15 +241,14 @@ las dos imágenes:
 | Etapa | Qué tiene | Para qué |
 |-------|-----------|----------|
 | `base` | node + corepack (pnpm) | base común |
-| `base-prisma` | base + `openssl` | solo orders-ms y products-ms: Prisma necesita libssl |
+| `base-prisma` | base + `openssl` | orders-ms, products-ms y auth-ms: Prisma necesita libssl |
 | `deps` | `pnpm install` completo (con devDependencies) | se reusa en `builder` y `development` |
 | `builder` | fuente + `prisma generate` + `pnpm build` | compila el `dist/` |
 | `development` | deps + fuente + cliente Prisma | hot-reload (`nest start --watch`) |
 | `production` | `pnpm install --prod` + `dist` | runtime sin tsc, sin watch y sin devDependencies |
 
 `payments-ms` no tiene la etapa `base-prisma` (ni `prisma generate`): no usa
-Prisma, solo Stripe. `client-gateway` y `auth-ms` tampoco: auth-ms es un
-microservicio NATS puro, sin base de datos.
+Prisma, solo Stripe. `client-gateway` tampoco.
 
 Se construye por target:
 
@@ -251,12 +271,12 @@ docker compose -f docker-compose.prod.yaml build  # target: production
 | `orders-ms` (dev) | 1.52 GB | **1.12 GB** |
 | `products-ms` (dev) | 1.57 GB | **1.17 GB** |
 | `payments-ms` (dev) | — | **699 MB** |
-| `auth-ms` (dev) | — | **674 MB** |
+| `auth-ms` (dev) | — | **1.14 GB** |
 | `client-gateway` (prod) | — | **449 MB** |
 | `orders-ms` (prod) | — | **944 MB** |
 | `products-ms` (prod) | — | **938 MB** |
 | `payments-ms` (prod) | — | **475 MB** |
-| `auth-ms` (prod) | — | **449 MB** |
+| `auth-ms` (prod) | — | **926 MB** |
 
 | Stack | RAM de los servicios |
 |---|---|
@@ -298,6 +318,7 @@ Qué cambia respecto al stack de desarrollo:
 | Ver logs de NATS                | `docker compose logs -f nats`                                      |
 | Estado de NATS (JSON)           | `curl http://localhost:8222/healthz`                               |
 | Conectar al Postgres            | `docker compose exec orders-db psql -U postgres -d ordersdb`       |
+| Conectar al Postgres de auth    | `docker compose exec auth-db psql -U postgres -d authdb`           |
 | Probar la API de pagos          | `curl http://localhost:3003/payments/cancel`                       |
 | Resetear solo la base de orders | `docker compose down -v orders-db && docker compose up -d orders-db` |
 | **Aplicar migraciones + seed**  | `./scripts/migrate.sh`                                             |
@@ -330,6 +351,7 @@ compose (`nats://nats:4222`) porque el `.env` conserva `localhost`.
 | `products-ms`    | `DATABASE_URL` | `file:/data/dev.db`                                                        | `file:./dev.db`                    |
 | `auth-ms`        | `PORT`         | `3004`                                                                     | `3004`                             |
 | `auth-ms`        | `NATS_SERVERS` | `nats://nats:4222`                                                         | `nats://localhost:4222,nats://localhost:4223` |
+| `auth-ms`        | `DATABASE_URL` | `postgresql://postgres:123456@auth-db:5432/authdb?schema=public`          | `postgresql://...@localhost:5432/authdb?schema=public` |
 | `payments-ms`    | `PORT`         | `${PORT}` desde el `.env` raíz                                            | `3003`                             |
 | `payments-ms`    | `NATS_SERVERS` | `nats://nats:4222` (literal en el compose)                                | `nats://localhost:4222,nats://localhost:4223` |
 | `payments-ms`    | `STRIPE_*`     | `${STRIPE_*}` desde el `.env` raíz (4 variables, todas Joi-required)      | las mismas del `.env` raíz         |
@@ -420,7 +442,7 @@ que no trae:
 | Paquete  | Para qué                                                                                  | Dónde                      |
 |----------|-------------------------------------------------------------------------------------------|----------------------------|
 | `procps` | aporta `ps`, que el Nest CLI usa (`tree-kill`) para enumerar y matar el proceso de la app cuando recompila | etapas `deps` de los 5 Dockerfiles (en `production` no hace falta: no hay watch) |
-| `openssl`| Prisma (CLI, engines y cliente) no detecta la versión de libssl sin él y avisa `failed to detect the libssl/openssl version to use` | etapa `base-prisma` de `orders-ms` y `products-ms` |
+| `openssl`| Prisma (CLI, engines y cliente) no detecta la versión de libssl sin él y avisa `failed to detect the libssl/openssl version to use` | etapa `base-prisma` de `orders-ms`, `products-ms` y `auth-ms` |
 
 Sin `procps`, el proceso viejo de la app queda vivo con el puerto 3000 tomado
 y el reinicio del watch falla con `EADDRINUSE`: el hot-reload **no** recarga el
@@ -432,6 +454,7 @@ código y el container queda sirviendo la versión vieja.
 |----------------|----------------------------------------------------------------------------------------------------|
 | `orders-ms`    | `prisma generate` en el build; las migraciones se aplican a mano con `./scripts/migrate.sh`         |
 | `products-ms`  | `prisma generate` en el build; migraciones + seed a mano con `./scripts/migrate.sh`                |
+| `auth-ms`      | `prisma generate` en el build; migraciones a mano con `./scripts/migrate.sh` (todavía no hay migraciones creadas) |
 
 - `prisma generate` es obligatorio en el build: el cliente se genera en
   `generated/prisma` y el código lo importa; sin ese paso no compila. Como el
@@ -462,6 +485,7 @@ Se usan **named volumes** en lugar de bind mounts:
   hoy en `./orders-ms/postgres` no se reutilizan: el container arranca con una
   base nueva y las migraciones crean el schema.
 - `products-data`: guarda el SQLite (`/data/dev.db`) entre reinicios.
+- `auth-db-data`: guarda los datos del PostgreSQL de auth-ms (usuarios).
 - `nats-data`: guarda el estado de JetStream.
 
 El `docker-compose.yml` que estaba en `orders-ms/` queda obsoleto (publicaba
@@ -487,7 +511,8 @@ command: ["-js", "-sd", "/data", "-m", "8222"]
   recibe `nats://nats:4222` literal desde el compose. Si el broker no está
   disponible al arrancar, el proceso muere y se cae también su API HTTP.
 - `auth-ms` nace como microservicio NATS puro (`NestFactory.createMicroservice`
-  + `app.listen()`, sin HTTP ni base de datos). Escucha los patterns
+  + `app.listen()`, sin HTTP). Persiste los usuarios con Prisma 7 en el
+  PostgreSQL `auth-db`. Escucha los patterns
   `auth.register.user`, `auth.login.user` y `auth.verify.user`
   (strings planos, mismo estilo que orders-ms), que el `client-gateway` consume
   con `client.send(...)` en `/api/auth/register`, `/api/auth/login` y

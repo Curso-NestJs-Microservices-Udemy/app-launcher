@@ -5,7 +5,8 @@
 #   orders-db      -> PostgreSQL del microservicio de ordenes
 #   orders-ms      -> microservicio de ordenes (NATS)
 #   products-ms    -> microservicio de productos (NATS) + SQLite
-#   auth-ms        -> microservicio de autenticacion (NATS, sin HTTP)
+#   auth-db        -> PostgreSQL del microservicio de autenticacion
+#   auth-ms        -> microservicio de autenticacion (NATS, sin HTTP) + Prisma
 #   client-gateway -> API HTTP que consume los microservicios por NATS
 #   payments-ms    -> API HTTP (Stripe) + cliente NATS
 #
@@ -65,6 +66,46 @@ services:
       timeout: 5s
       # Cantidad de intentos fallidos seguidos antes de marcarlo como "unhealthy".
       retries: 5
+
+  # ---------------------------------------------------------------------------
+  # PostgreSQL: base de datos del microservicio de autenticacion auth-ms.
+  # ---------------------------------------------------------------------------
+  auth-db:
+    image: postgres:16.2
+    container_name: auth_database
+
+    restart: unless-stopped
+
+    # Variables que consume la imagen oficial de postgres para inicializar el
+    # cluster. OJO: solo se aplican cuando el volumen esta VACIO (primera
+    # creacion). Si cambias la password despues, no tiene efecto: hay que
+    # borrar el volumen (`docker compose down -v`).
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: "123456"
+      POSTGRES_DB: authdb
+
+    # Volumen nombrado para el DATADIR de postgres. Se prefiere un named volume
+    # (y no un bind mount tipo ./orders-ms/postgres) porque el directorio del
+    # host queda con permisos del usuario root y el usuario "postgres" del
+    # container no puede escribir ahi (Permission denied).
+    volumes: ["auth-db-data:/var/lib/postgresql/data"]
+
+    # Publica el 5432 para que puedas conectarte desde el host (pgAdmin, DBeaver,
+    # psql). Si no lo necesitas, podes quitarlo y evitar conflictos de puerto.
+    ports: ["5432:5432"]
+
+    healthcheck:
+      # pg_isready viene en la imagen de postgres. -U/-D apuntan al usuario y a la
+      # base de datos. Devuelve 0 cuando el server acepta conexiones.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d authdb"]
+      interval: 10s
+      timeout: 5s
+      # Mas retries que en NATS: en el primer arranque postgres tarda en
+      # inicializar el cluster (crea la base, corre los scripts de init).
+      retries: 10
+      # Durante este periodo los fallos NO cuentan para el calculo de retries.
+      start_period: 10s
 
   # ---------------------------------------------------------------------------
   # PostgreSQL: base de datos del microservicio de ordenes.
@@ -149,8 +190,8 @@ services:
   #       condition: service_healthy
 
   #   # El comando de arranque NO esta aca: sale del CMD del Dockerfile, que es
-  #   #   sh -c "pnpm exec prisma migrate deploy && pnpm run start:dev"
-  #   # (aplica las migraciones y despues levanta la app en modo watch).
+  #   #   pnpm run start:dev (las migraciones NO se aplican al arrancar: se
+  #   #   # corren a mano con ./scripts/migrate.sh desde la raiz del launcher).
 
   # ---------------------------------------------------------------------------
   # Microservicio de productos (NATS). Persistencia en SQLite.
@@ -206,6 +247,11 @@ services:
       # Broker de mensajes. envs.ts hace split(',') y lo consume como array;
       # con un unico server el split devuelve un array de un elemento.
       NATS_SERVERS: "nats://nats:4222"
+      # String de conexion a Prisma. "auth-db" es el nombre del servicio de
+      # postgres (DNS interno de Compose); ?schema=public es el schema default.
+      # La consume prisma7.config.ts (CLI: prisma migrate deploy) y, cuando el
+      # servicio use PrismaService, el ConfigService.
+      DATABASE_URL: "postgresql://postgres:123456@auth-db:5432/authdb?schema=public"
 
     # Monta SOLO el codigo fuente desde el host para tener hot-reload
     # (`nest start --watch` recompila al vuelo). node_modules NO se monta:
@@ -215,8 +261,11 @@ services:
     depends_on:
       nats:
         condition: service_healthy
+      auth-db:
+        condition: service_healthy
 
-    # CMD desde el Dockerfile: pnpm run start:dev (no hay DB, no hay migraciones).
+    # CMD desde el Dockerfile: pnpm run start:dev (el cliente Prisma ya esta
+    # generado en la imagen; no hay migraciones que aplicar todavia).
     # Expone por NATS los patterns:
     #   auth.register.user / auth.login.user / auth.verify.user
 
@@ -311,6 +360,8 @@ services:
 volumes:
   # Store de JetStream de NATS.
   nats-data:
+  # Datadir de PostgreSQL (datos de auth-db).
+  auth-db-data:
   # Datadir de PostgreSQL (datos de orders-db).
   # orders-db-data:
   # Archivo SQLite de products-ms.
