@@ -27,17 +27,17 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-echo "==> Migraciones de orders-ms (PostgreSQL)"
-docker compose run --rm --no-deps orders-ms pnpm exec prisma migrate deploy
+# echo "==> Migraciones de orders-ms (PostgreSQL)"
+# docker compose run --rm --no-deps orders-ms pnpm exec prisma migrate deploy
 
-echo "==> Migraciones de products-ms (SQLite)"
-docker compose run --rm --no-deps products-ms pnpm exec prisma migrate deploy
+# echo "==> Migraciones de products-ms (SQLite)"
+# docker compose run --rm --no-deps products-ms pnpm exec prisma migrate deploy
 
 echo "==> Migraciones de auth-ms (PostgreSQL)"
 docker compose run --rm --no-deps auth-ms pnpm exec prisma migrate deploy
 
-echo "==> Seed de productos (idempotente: INSERT OR IGNORE)"
-docker compose run --rm --no-deps products-ms sh -c \
-  "sed 's/^INSERT INTO/INSERT OR IGNORE INTO/' data/products.sql > /tmp/seed.sql && pnpm exec prisma db execute --file /tmp/seed.sql"
+# echo "==> Seed de productos (idempotente: INSERT OR IGNORE)"
+# docker compose run --rm --no-deps products-ms sh -c \
+#   "sed 's/^INSERT INTO/INSERT OR IGNORE INTO/' data/products.sql > /tmp/seed.sql && pnpm exec prisma db execute --file /tmp/seed.sql"
 
 echo "==> Listo"
