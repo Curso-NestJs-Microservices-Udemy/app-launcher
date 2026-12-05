@@ -83,16 +83,19 @@ Cada sub-proyecto tiene su propio README con el flujo de desarrollo en el host:
 
 
    HTTP  :3003  ─────────▶ ┌────────────────────┐ ─── HTTPS ───▶ Stripe (externo)
-   /payments               │    payments-ms     │
-                           │  (HTTP + Stripe +  │ ─── NATS ────▶ nats://nats:4222
-                           │   cliente NATS)    │
+   /payments/*             │    payments-ms     │
+   (webhook, success,      │  (HTTP + Stripe +  │ ─── NATS ────▶ nats://nats:4222
+   cancel)                 │   cliente NATS)    │
                            └────────────────────┘
 ```
 
 `payments-ms` es la única pieza que no depende de una base de datos: expone su API
-HTTP, habla con Stripe y además se conecta al broker NATS como microservicio
-(hoy sin `@MessagePattern`). Su conexión a NATS se abre en el arranque, así que si
-el broker no está disponible el proceso muere y se cae también la API HTTP.
+HTTP, habla con Stripe y además se conecta al broker NATS como microservicio.
+Recibe el patrón `create.payment.session` (lo llama `orders-ms` para cobrar una
+orden) y emite el evento `payment.succeeded` cuando el webhook de Stripe
+confirma el cobro (`charge.succeeded`). Su conexión a NATS se abre en el
+arranque, así que si el broker no está disponible el proceso muere y se cae
+también la API HTTP.
 
 `auth-ms` es un microservicio **puro NATS** (sin HTTP): no publica puertos,
 escucha los patterns `auth.register.user`, `auth.login.user` y
@@ -508,8 +511,12 @@ command: ["-js", "-sd", "/data", "-m", "8222"]
   `orders-ms` hace `split(',')` y el gateway lo consume como string: ambos
   funcionan con un único valor.
 - `payments-ms` también se conecta al broker (como cliente, `Transport.NATS`) y
-  recibe `nats://nats:4222` literal desde el compose. Si el broker no está
-  disponible al arrancar, el proceso muere y se cae también su API HTTP.
+  recibe `nats://nats:4222` literal desde el compose. Escucha
+  `create.payment.session` (string plano) y devuelve la Checkout Session de
+  Stripe; el webhook, ante un `charge.succeeded`, emite `payment.succeeded`
+  (string plano, mismo estilo que orders-ms) que consume `orders-ms` con
+  `@EventPattern`. Si el broker no está disponible al arrancar, el proceso
+  muere y se cae también su API HTTP.
 - `auth-ms` nace como microservicio NATS puro (`NestFactory.createMicroservice`
   + `app.listen()`, sin HTTP). Persiste los usuarios con Prisma 7 en el
   PostgreSQL `auth-db`. Escucha los patterns

@@ -54,7 +54,7 @@ Todo el desarrollo corre en Docker; el host no tiene `node_modules` instalados.
 - auth-ms escucha los patterns planos `auth.register.user`, `auth.login.user` y `auth.verify.user` (mismo estilo de strings que orders-ms); el gateway los consume con `client.send(...)` en `/api/auth/register`, `/api/auth/login` y `/api/auth/verify`. Cambiarlos solo de los dos lados a la vez.
 - auth-ms valida con Joi `PORT` (numérico) y `NATS_SERVERS` (array tras split por coma); sin alguna, tira `Config validation error` al bootear. `PORT` no abre ningún puerto: es un microservicio NATS puro, solo se usa en el log.
 - payments-ms valida con Joi `PORT`, `STRIPE_SECRET`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_SUCCESS_URL`, `STRIPE_CANCEL_URL` y `NATS_SERVERS`; sin alguna, tira `Config validation error` al bootear.
-- payments-ms abre el transporte NATS en el bootstrap (`connectMicroservice` + `startAllMicroservices`) aunque hoy no declara `@MessagePattern`: si NATS no responde, el proceso muere y se cae también su API HTTP.
+- payments-ms abre el transporte NATS en el bootstrap (`connectMicroservice` + `startAllMicroservices`) y declara `@MessagePattern('create.payment.session')` (lo llama orders-ms); si NATS no responde, el proceso muere y se cae también su API HTTP.
 
 ## Tests y lint
 
