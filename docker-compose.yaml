@@ -252,6 +252,9 @@ services:
       # La consume prisma7.config.ts (CLI: prisma migrate deploy) y, cuando el
       # servicio use PrismaService, el ConfigService.
       DATABASE_URL: "postgresql://postgres:123456@auth-db:5432/authdb?schema=public"
+      # Secreto para la firma del JWT
+      JWT_SECRET: "${JWT_SECRET}"
+
 
     # Monta SOLO el codigo fuente desde el host para tener hot-reload
     # (`nest start --watch` recompila al vuelo). node_modules NO se monta:
